@@ -1,0 +1,27 @@
+name: Check HMT stock
+on:
+  schedule:
+    - cron: "*/5 * * * *"   # GitHub's minimum; runs are often late
+  workflow_dispatch:
+permissions:
+  contents: write
+concurrency: hmt-check
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - run: pip install -r requirements.txt
+      - run: python bot.py
+        env:
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+      - name: Save state
+        if: always()
+        run: |
+          [ -f stock_state.json ] || exit 0
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add stock_state.json
+          git diff --cached --quiet || (git commit -m "update stock state" && git pull --rebase && git push)
