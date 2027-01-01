@@ -1,6 +1,6 @@
 """HMT stock alert. One check per run (GitHub Actions does the scheduling).
 Run with DRY_RUN=1 to print results without Telegram."""
-import json, os, re, sys, time
+import json, os, re, subprocess, sys, time
 from urllib.parse import urljoin, urlparse
 import requests
 from bs4 import BeautifulSoup
@@ -29,17 +29,36 @@ def soup_of(url):
     return BeautifulSoup(r.text, "html.parser")
 
 def product_links():
-    links, page, seen_pages = [], CATALOG, set()
-    while page and page not in seen_pages and len(seen_pages) < 20:
-        seen_pages.add(page)
-        soup = soup_of(page)
-        for a in soup.select("a[href]"):
-            url = urljoin(page, a["href"]).split("#")[0]
-            if urlparse(url).netloc.endswith("hmtwatches.in") and re.match(r"/product[-_]", urlparse(url).path):
-                links.append(url)
-        nxt = soup.select_one('a[rel="next"]')
-        page = urljoin(page, nxt["href"]) if nxt else None
-    return list(dict.fromkeys(links))
+    """HMT fills its product list with JavaScript, so open it in a headless browser."""
+    from playwright.sync_api import sync_playwright
+    if os.getenv("GITHUB_ACTIONS"):
+        subprocess.run([sys.executable, "-m", "playwright", "install", "--with-deps", "chromium"], check=True)
+    links, calls = {}, []
+    with sync_playwright() as p:
+        browser = p.chromium.launch()
+        page = browser.new_page()
+        page.on("request", lambda r: calls.append(f"{r.method} {r.url.split('?')[0]}")
+                if r.resource_type in ("xhr", "fetch") else None)
+        page.goto(CATALOG, wait_until="domcontentloaded", timeout=60000)
+        page.wait_for_timeout(8000)
+        quiet = 0
+        for _ in range(60):  # scroll until no new products appear
+            before = len(links)
+            for url in page.eval_on_selector_all("a[href]", "els => els.map(e => e.href)"):
+                if re.match(r"/product[-_]", urlparse(url).path):
+                    links[url.split("#")[0]] = True
+            quiet = quiet + 1 if len(links) == before else 0
+            if quiet >= 3:
+                break
+            page.mouse.wheel(0, 20000)
+            page.wait_for_timeout(2000)
+        if not links:  # print clues for fixing the parser
+            print("Background requests:", sorted(set(calls))[:20])
+            hrefs = page.eval_on_selector_all("a", "els => els.map(e => e.getAttribute('href') || e.getAttribute('onclick'))")
+            print("Sample links:", [h[:90] for h in hrefs if h][-40:])
+            print("Page text:", " ".join(page.inner_text("body").split())[:600])
+        browser.close()
+    return list(links)
 
 def check_product(url):
     soup = soup_of(url)
