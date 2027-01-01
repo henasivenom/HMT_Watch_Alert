@@ -33,16 +33,14 @@ def product_links():
     from playwright.sync_api import sync_playwright
     if os.getenv("GITHUB_ACTIONS"):
         subprocess.run([sys.executable, "-m", "playwright", "install", "--with-deps", "chromium"], check=True)
-    links, calls = {}, []
+    links = {}
     with sync_playwright() as p:
         browser = p.chromium.launch()
         page = browser.new_page()
-        page.on("request", lambda r: calls.append(f"{r.method} {r.url[:150]} {(r.post_data_buffer or b'')[:200].decode('utf-8', 'replace')}")
-                if r.resource_type in ("xhr", "fetch") else None)
         page.goto(CATALOG, wait_until="domcontentloaded", timeout=60000)
         page.wait_for_timeout(8000)
         quiet = 0
-        for _ in range(60):  # scroll until no new products appear
+        for _ in range(100):  # click "Load More" until nothing new appears
             before = len(links)
             for url in page.eval_on_selector_all("a[href]", "els => els.map(e => e.href)"):
                 if re.match(r"/product[-_]", urlparse(url).path):
@@ -50,19 +48,12 @@ def product_links():
             quiet = quiet + 1 if len(links) == before else 0
             if quiet >= 3:
                 break
-            page.mouse.wheel(0, 20000)
-            page.wait_for_timeout(2000)
-        if True:  # temporary: print clues about how the list loads
-            print("DEBUG product links:", len(links))
-            print("DEBUG requests:", *list(dict.fromkeys(calls))[:25], sep="\n  ")
-            print("DEBUG pagination:", page.eval_on_selector_all(
-                '[class*="paginat" i], [id*="paginat" i], [class*="load" i][class*="more" i], [onclick*="page" i]',
-                "els => els.slice(0, 6).map(e => e.outerHTML.slice(0, 300))"))
-            print("Background requests:", sorted(set(calls))[:20])
-            hrefs = page.eval_on_selector_all("a", "els => els.map(e => e.getAttribute('href') || e.getAttribute('onclick'))")
-            print("Sample links:", [h[:90] for h in hrefs if h][-40:])
-            print("Page text:", " ".join(page.inner_text("body").split())[:600])
+            button = page.locator("#loadMoreBtnData")
+            if button.is_visible():
+                button.dispatch_event("click")
+            page.wait_for_timeout(4000)
         browser.close()
+    print(f"Loaded {len(links)} products from the list")
     return list(links)
 
 def check_product(url):
