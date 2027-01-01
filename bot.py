@@ -2,6 +2,7 @@
 Run with DRY_RUN=1 to print results without Telegram."""
 import json, os, re, subprocess, sys, time
 from urllib.parse import urljoin, urlparse
+from datetime import datetime, timedelta, timezone
 import requests
 from bs4 import BeautifulSoup
 
@@ -9,6 +10,8 @@ BASE = "https://www.hmtwatches.in"
 CATALOG = os.getenv("HMT_CATALOG_URL") or BASE + "/watches"
 DRY_RUN = os.getenv("DRY_RUN") == "1"
 STATE_FILE = "stock_state.json"
+IST = timezone(timedelta(hours=5, minutes=30))
+SUMMARY_HOUR = 9  # daily list is sent on the first run after 9 AM India time
 session = requests.Session()
 session.headers["User-Agent"] = "Mozilla/5.0 (compatible; HMTStockWatcher/1.0)"
 
@@ -18,7 +21,7 @@ def telegram(message):
         return
     r = requests.post(
         f"https://api.telegram.org/bot{os.environ['TELEGRAM_BOT_TOKEN']}/sendMessage",
-        data={"chat_id": os.environ["TELEGRAM_CHAT_ID"], "text": message}, timeout=20)
+        data={"chat_id": os.environ["TELEGRAM_CHAT_ID"], "text": message, "disable_web_page_preview": True}, timeout=20)
     if not r.ok:
         raise RuntimeError(f"Telegram error {r.status_code}")  # never print the token
     time.sleep(1)
@@ -92,28 +95,23 @@ def main():
         sys.exit("No product links found. The catalogue page may have changed or needs JavaScript.")
 
     # Keyed by name: HMT's product_overview links can change between visits.
-    found = {}
+    found, failed = {}, 0
     for url in links:
         try:
             result = check_product(url)
         except Exception as e:
+            failed += 1
             print("Could not check a product:", type(e).__name__)
             continue
         time.sleep(1)
         if not result:
+            failed += 1
             continue
         name = result[0]
         if wanted and not any(w in name.lower() for w in wanted):
             continue
         if name not in found or result[1] == "IN":
             found[name] = result
-        # Alert immediately, without waiting for the rest of the scan.
-        _, status, price, link = result
-        if status == "IN" and state.get(name) != "IN" and not first:
-            telegram(f"⌚ IN STOCK: {name}\nPrice: {price}\n{link}")
-            state[name] = "IN"
-            if not DRY_RUN:
-                save(state)
     counts = {s: sum(r[1] == s for r in found.values()) for s in ("IN", "OUT", "UNKNOWN")}
     print(f"{len(links)} links, {len(found)} watches: {counts}")
     if DRY_RUN:
@@ -123,16 +121,38 @@ def main():
         if not wanted:
             sys.exit("Could not read any stock status. The parser needs updating.")
 
-    if first:
-        names = [n for n, r in found.items() if r[1] == "IN"]
-        telegram(f"✅ HMT watcher started. {len(found)} watches, {len(names)} in stock now.")
-        for i in range(0, len(names), 30):  # Telegram limits message length
-            telegram("\n".join(names[i:i + 30]))
+    now = datetime.now(IST)
+    today = now.strftime("%Y-%m-%d")
+    in_stock = [r for r in found.values() if r[1] == "IN"]
+    if first or (state.get("_summary_date") != today and now.hour >= SUMMARY_HOUR):
+        lines = [f"• {n} - {p}" for n, _, p, _ in in_stock] or ["Nothing is in stock right now."]
+        send_list(f"📋 HMT in stock today ({now:%d %b}): {len(in_stock)}", lines)
+        state["_summary_date"] = today
+    else:
+        new = [r for r in in_stock if state.get(r[0]) != "IN"]
+        if new:
+            send_list(f"⌚ Newly in stock: {len(new)}", [f"• {n} - {p}\n{u}" for n, _, p, u in new])
+
+    # A watch that vanished from the list counts as out, so its return is reported.
+    if not failed and not wanted:
+        for name in state:
+            if not name.startswith("_") and name not in found:
+                state[name] = "OUT"
     for name, status, _, _ in found.values():
         if status != "UNKNOWN":  # keep the last known status
             state[name] = status
     if not DRY_RUN:
         save(state)
+
+def send_list(title, lines):
+    """One message; splits only if it exceeds Telegram's length limit."""
+    message = title
+    for line in lines:
+        if len(message) + len(line) > 3900:
+            telegram(message)
+            message = title + " (continued)"
+        message += "\n" + line
+    telegram(message)
 
 def save(state):
     with open(STATE_FILE, "w", encoding="utf-8") as f:
