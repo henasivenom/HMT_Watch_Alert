@@ -37,7 +37,7 @@ def product_links():
     with sync_playwright() as p:
         browser = p.chromium.launch()
         page = browser.new_page()
-        page.on("request", lambda r: calls.append(f"{r.method} {r.url.split('?')[0]}")
+        page.on("request", lambda r: calls.append(f"{r.method} {r.url[:150]} {(r.post_data or '')[:200]}")
                 if r.resource_type in ("xhr", "fetch") else None)
         page.goto(CATALOG, wait_until="domcontentloaded", timeout=60000)
         page.wait_for_timeout(8000)
@@ -52,7 +52,12 @@ def product_links():
                 break
             page.mouse.wheel(0, 20000)
             page.wait_for_timeout(2000)
-        if not links:  # print clues for fixing the parser
+        if True:  # temporary: print clues about how the list loads
+            print("DEBUG product links:", len(links))
+            print("DEBUG requests:", *list(dict.fromkeys(calls))[:25], sep="\n  ")
+            print("DEBUG pagination:", page.eval_on_selector_all(
+                '[class*="paginat" i], [id*="paginat" i], [class*="load" i][class*="more" i], [onclick*="page" i]',
+                "els => els.slice(0, 6).map(e => e.outerHTML.slice(0, 300))"))
             print("Background requests:", sorted(set(calls))[:20])
             hrefs = page.eval_on_selector_all("a", "els => els.map(e => e.getAttribute('href') || e.getAttribute('onclick'))")
             print("Sample links:", [h[:90] for h in hrefs if h][-40:])
