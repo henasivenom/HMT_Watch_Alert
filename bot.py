@@ -37,7 +37,7 @@ def product_links():
     with sync_playwright() as p:
         browser = p.chromium.launch()
         page = browser.new_page()
-        page.on("request", lambda r: calls.append(f"{r.method} {r.url[:150]} {(r.post_data or '')[:200]}")
+        page.on("request", lambda r: calls.append(f"{r.method} {r.url[:150]} {(r.post_data_buffer or b'')[:200].decode('utf-8', 'replace')}")
                 if r.resource_type in ("xhr", "fetch") else None)
         page.goto(CATALOG, wait_until="domcontentloaded", timeout=60000)
         page.wait_for_timeout(8000)
